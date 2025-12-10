@@ -1,0 +1,11 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // /signatures/{orderId}/{filename}
+    match /signatures/{orderId}/{filename} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null &&
+        get(/databases/(default)/documents/roles/$(request.auth.uid)).data.role in ['almacen','admin'];
+    }
+  }
+}

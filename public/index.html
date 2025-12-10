@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0ea5e9" />
+  /manifest.json
+  <title>PFS Material Manager</title>
+  https://cdn.tailwindcss.com</script>
+  <!-- Signature Pad (CDN) -->
+  https://cdn.jsdelivr.net/npm/signature_pad@5.0.10/dist/signature_pad.umd.min.js</script>
+</head>
+<body class="bg-slate-50 text-slate-800">
+  <header class="p-4 bg-sky-600 text-white flex justify-between">
+    <h1 class="font-semibold">PFS Material Manager</h1>
+    <button id="btnSignOut" class="hidden bg-white text-sky-700 px-3 py-1 rounded">Salir</button>
+  </header>
+
+  <main class="p-4 max-w-xl mx-auto">
+    <!-- Login -->
+    <section id="loginView" class="space-y-4">
+      <h2 class="text-xl font-medium">Accede a tu cuenta</h2>
+      <input id="email" type="email" class="w-full border p-2 rounded" placeholder="Email" />
+      <input id="password" type="password" class="w-full border p-2 rounded" placeholder="Contraseña" />
+      <button id="btnLogin" class="w-full bg-sky-600 text-white p-2 rounded">Entrar</button>
+    </section>
+
+    <!-- Home -->
+    <section id="homeView" class="hidden space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-xl font-medium">Panel</h2>
+        <span id="userRoleBadge" class="text-xs px-2 py-1 rounded bg-slate-200"></span>
+      </div>
+      <div class="grid grid-cols-2 gap-3">
+        <button id="navDeliver" class="bg-white border rounded p-3 text-left">Entregar</button>
+        <button id="navReports" class="bg-white border rounded p-3 text-left">Reportes</button>
+      </div>
+    </section>
+
+    <!-- Entrega/Recepción (firmas) -->
+    <section id="deliverView" class="hidden space-y-4">
+      <h2 class="text-xl font-medium">Entrega/Recepción</h2>
+      <input id="orderId" class="w-full border p-2 rounded" placeholder="ID de pedido" />
+      <div>
+        <p class="text-sm mb-1">Firma de quien entrega</p>
+        <canvas id="canvasDelivered" class="w-full border rounded bg-white" height="200"></canvas>
+        <button id="clearDelivered" class="mt-2 bg-slate-200 px-2 py-1 rounded">Limpiar</button>
+      </div>
+      <div>
+        <p class="text-sm mb-1">Firma de quien recibe</p>
+        <canvas id="canvasReceived" class="w-full border rounded bg-white" height="200"></canvas>
+        <button id="clearReceived" class="mt-2 bg-slate-200 px-2 py-1 rounded">Limpiar</button>
+      </div>
+      <button id="saveSignatures" class="w-full bg-green-600 text-white p-2 rounded">Guardar firmas</button>
+      <p id="saveMsg" class="text-sm text-slate-600"></p>
+    </section>
+
+    <!-- Reportes -->
+    <section id="reportsView" class="hidden space-y-4">
+      <h2 class="text-xl font-medium">Inventario por tienda</h2>
+      <select id="reportStore" class="w-full border p-2 rounded"></select>
+      <button id="btnLoadReport" class="bg-sky-600 text-white px-3 py-2 rounded">Cargar</button>
+      <table class="w-full text-sm mt-3">
+        <thead><tr><th class="text-left">Material</th><th>Stock</th></tr></thead>
+        <tbody id="reportBody"></tbody>
+      </table>
+      <button id="btnExportCsv" class="bg-slate-200 px-3 py-2 rounded">Exportar CSV</button>
+    </section>
+  </main>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.0/firebase-app.js";
+    import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.14.0/firebase-auth.js";
+    import {
+      initializeFirestore, persistentLocalCache, persistentSingleTabManager,
+      doc, getDoc, setDoc, collection, query, where, getDocs
+    } from "https://www.gstatic.com/firebasejs/10.14.0/firebase-firestore.js";
+    import { getStorage, ref, uploadString, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.14.0/firebase-storage.js";
+
+    const firebaseConfig = {
+      apiKey: "TU_API_KEY",
+      authDomain: "TU_PROYECTO.firebaseapp.com",
+      projectId: "TU_PROYECTO",
+      storageBucket: "TU_PROYECTO.appspot.com",
+      appId: "..."
+    };
+
+    // Habilitar persistencia offline de Firestore (IndexedDB, Web v9+)
+    // Soportado en Chrome/Safari/Firefox; la caché persiste entre sesiones. [3](https://firebase.google.com/docs/firestore/manage-data/enable-offline?hl=es-419)
+    const app = initializeApp(firebaseConfig);
+    const db = initializeFirestore(app, {
+      localCache: persistentLocalCache({ tabManager: persistentSingleTabManager() })
+    });
+    const auth = getAuth(app);
+    const storage = getStorage(app);
+
+    // Registrar Service Worker (PWA)
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js"); // [6](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Tutorials/js13kGames/Offline_Service_workers)
+
+    const $ = (id) => document.getElementById(id);
+    const loginView = $("loginView"), homeView = $("homeView"), deliverView = $("deliverView"), reportsView = $("reportsView");
+
+    $("btnLogin").addEventListener("click", async () => {
+      await signInWithEmailAndPassword(auth, $("email").value.trim(), $("password").value.trim());
+    });
+    $("btnSignOut").addEventListener("click", () => signOut(auth));
+
+    onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        $("btnSignOut").classList.remove("hidden");
+        loginView.classList.add("hidden"); homeView.classList.remove("hidden");
+        const roleDoc = await getDoc(doc(db, "roles", user.uid));
+        $("userRoleBadge").textContent = roleDoc.exists() ? roleDoc.data().role : "solicitante";
+        await loadStores();
+      } else {
+        $("btnSignOut").classList.add("hidden");
+        homeView.classList.add("hidden"); deliverView.classList.add("hidden"); reportsView.classList.add("hidden");
+        loginView.classList.remove("hidden");
+      }
+    });
+
+    $("navDeliver").onclick = () => { homeView.classList.add("hidden"); deliverView.classList.remove("hidden"); };
+    $("navReports").onclick = () => { homeView.classList.add("hidden"); reportsView.classList.remove("hidden"); };
+
+    const padDelivered = new SignaturePad($("canvasDelivered"));
+    const padReceived = new SignaturePad($("canvasReceived"));
+    $("clearDelivered").onclick = () => padDelivered.clear();
+    $("clearReceived").onclick = () => padReceived.clear();
+
+    async function sha256base64(dataUrl) {
+      const base64 = dataUrl.split(",")[1];
+      const bin = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+      const digest = await crypto.subtle.digest("SHA-256", bin);
+      const b64 = btoa(String.fromCharCode(...new Uint8Array(digest)));
+      return "sha256:" + b64;
+    }
+
+    $("saveSignatures").addEventListener("click", async () => {
+      const orderId = $("orderId").value.trim();
+      if (!orderId) { $("saveMsg").textContent = "Ingresa el ID de pedido."; return; }
+      if (padDelivered.isEmpty() || padReceived.isEmpty()) { $("saveMsg").textContent = "Ambas firmas son obligatorias."; return; }
+      const user = auth.currentUser; if (!user) { $("saveMsg").textContent = "Sesión expirada."; return; }
+
+      const del = padDelivered.toDataURL("image/png");
+      const rec = padReceived.toDataURL("image/png");
+      const hDel = await sha256base64(del), hRec = await sha256base64(rec);
+
+      const pathDel = `signatures/${orderId}/delivered.png`;
+      const pathRec = `signatures/${orderId}/received.png`;
+      await uploadString(ref(storage, pathDel), del, "data_url");
+      await uploadString(ref(storage, pathRec), rec, "data_url");
+      const urlDel = await getDownloadURL(ref(storage, pathDel));
+      const urlRec = await getDownloadURL(ref(storage, pathRec));
+
+      await setDoc(doc(db, "movements", orderId), {
+        type: "OUT",
+        orderId,
+        signatures: {
+          deliveredUrl: urlDel, receivedUrl: urlRec,
+          hashDelivered: hDel, hashReceived: hRec
+        },
+        timestamps: { deliveredAt: Date.now() },
+        deliveredByUid: user.uid
+      }, { merge: true });
+
+      $("saveMsg").textContent = "Firmas guardadas (si estás offline, se sincroniza al volver la red).";
+    });
+
+    async function loadStores() {
+      const qs = await getDocs(collection(db, "stores"));
+      const sel = $("reportStore"); sel.innerHTML = "";
+      qs.forEach(d => {
+        const o = document.createElement("option");
+        o.value = d.id; o.textContent = d.data().name || d.id;
+        sel.appendChild(o);
+      });
+    }
+
+    $("btnLoadReport").addEventListener("click", async () => {
+      const storeId = $("reportStore").value;
+      const qMovs = query(collection(db, "movements"), where("storeId", "==", storeId));
+      const snap = await getDocs(qMovs);
+      const stock = new Map();
+      snap.forEach(d => {
+        const m = d.data();
+        (m.lines || []).forEach(l => {
+          const prev = stock.get(l.itemId) || 0;
+          stock.set(l.itemId, prev + (m.type === "IN" ? l.qty : -l.qty));
+        });
+      });
+      const tbody = $("reportBody"); tbody.innerHTML = "";
+      for (const [itemId, qty] of stock.entries()) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td class="py-1">${itemId}</td><td class="py-1 text-right">${qty}</td>`;
+        tbody.appendChild(tr);
+      }
+    });
+
+    $("btnExportCsv").addEventListener("click", () => {
+      const rows = [["Material","Stock"]];
+      document.querySelectorAll("#reportBody tr").forEach(tr => {
+        const tds = tr.querySelectorAll("td");
+        rows.push([tds[0].textContent, tds[1].textContent]);
+      });
+      const blob = new Blob([rows.map(r => r.join(",")).join("\n")], { type: "text/csv" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a"); a.href = url; a.download = "inventario.csv"; a.click();
+      URL.revokeObjectURL(url);
+    });
+  </script>
+</body>
+</html>
